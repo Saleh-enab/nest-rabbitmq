@@ -1,28 +1,58 @@
-# Nest RabbitMQ Gateway
+# Nest RabbitMQ Monorepo
 
-This project is a small NestJS API gateway that publishes order events to RabbitMQ.
+This repository is a NestJS monorepo that demonstrates an event-driven workflow with RabbitMQ.
 
-The gateway exposes an HTTP endpoint, connects to RabbitMQ through Nest's `RMQ` transport, and publishes order payloads to the configured queue.
+An HTTP request enters the API gateway, the gateway publishes an order event to RabbitMQ, and the downstream microservices consume and forward related events through their own queues.
 
-## What is included
+## Services
 
-- NestJS API gateway
-- RabbitMQ with the management plugin via Docker Compose
-- A configured RMQ client named `ORDER_SERVICE`
-- A queue named `order_queue`
+- `api-gateway`: HTTP entrypoint that publishes new orders to RabbitMQ
+- `order-service`: consumes new orders, then forwards them to payment and notification flows
+- `payment-service`: consumes payment requests and emits payment success events
+- `notification-service`: consumes order and payment notifications and logs them
+
+## Message flow
+
+1. `POST /api/order` is sent to the API gateway.
+2. The gateway emits the `order_created` event to the `order_queue` queue.
+3. `order-service` consumes `order_created`.
+4. `order-service` emits `process_payment` to `payment_queue`.
+5. `order-service` also emits `send_notification` to `notification_queue`.
+6. `payment-service` consumes `process_payment` and emits `payment_successful` to `notification_queue`.
+7. `notification-service` consumes `send_notification` and `payment_successful`.
+
+## RabbitMQ queues
+
+- `order_queue`
+- `payment_queue`
+- `notification_queue`
+
+RabbitMQ management UI:
+
+- `http://localhost:15672`
+
+AMQP connection string used by the apps:
+
+- `amqp://admin:admin@localhost:5672`
+
+## Project structure
+
+- `apps/api-gateway/src/main.ts` bootstraps the HTTP server
+- `apps/api-gateway/src/api-gateway.module.ts` registers the RMQ client used by the gateway
+- `apps/api-gateway/src/api-gateway.controller.ts` exposes the order endpoint
+- `apps/order-service/src/main.ts` starts the order microservice
+- `apps/order-service/src/order-service.controller.ts` handles `order_created`
+- `apps/payment-service/src/main.ts` starts the payment microservice
+- `apps/payment-service/src/payment-service.controller.ts` handles `process_payment`
+- `apps/notification-service/src/main.ts` starts the notification microservice
+- `apps/notification-service/src/notification-service.controller.ts` handles notification events
+- `docker-compose.yaml` starts RabbitMQ
 
 ## Prerequisites
 
 - Node.js 20 or newer
 - pnpm
 - Docker and Docker Compose
-
-## Project structure
-
-- `apps/api-gateway/src/main.ts` bootstraps the HTTP server
-- `apps/api-gateway/src/api-gateway.module.ts` configures the RabbitMQ client
-- `apps/api-gateway/src/api-gateway.controller.ts` exposes the HTTP endpoint that publishes events
-- `docker-compose.yaml` starts RabbitMQ locally
 
 ## Setup
 
@@ -38,25 +68,24 @@ Start RabbitMQ:
 docker-compose up -d
 ```
 
-RabbitMQ will be available at:
-
-- AMQP: `amqp://admin:admin@localhost:5672`
-- Management UI: `http://localhost:15672`
-
-Login credentials for the management UI:
-
-- Username: `admin`
-- Password: `admin`
-
-## Run the gateway
-
-Start the Nest application in development mode:
+Stop RabbitMQ when you are done:
 
 ```bash
-pnpm run start:dev
+docker-compose down
 ```
 
-By default the server listens on port `3000`.
+## Running the apps
+
+Start each app in a separate terminal:
+
+```bash
+pnpm exec nest start api-gateway --watch
+pnpm exec nest start order-service --watch
+pnpm exec nest start payment-service --watch
+pnpm exec nest start notification-service --watch
+```
+
+The API gateway listens on port `3000` by default.
 
 ## API
 
@@ -80,30 +109,30 @@ Example response:
 }
 ```
 
-## RabbitMQ behavior
+## How the queue gets created
 
-The gateway is configured to publish to the `order_queue` queue using the `ORDER_SERVICE` RMQ client.
+The RMQ clients in the services declare their target queues when they connect to RabbitMQ.
 
-When the gateway successfully connects to RabbitMQ and publishes an event, RabbitMQ will create the queue automatically if it does not already exist.
+If a queue does not show up in RabbitMQ, check the following:
 
-If the queue does not appear in RabbitMQ:
-
-- Make sure RabbitMQ is running in Docker
-- Verify the credentials in `apps/api-gateway/src/api-gateway.module.ts`
-- Confirm the gateway can reach `localhost:5672`
-- Trigger the `POST /api/order` endpoint at least once
+- RabbitMQ is running in Docker
+- The relevant microservice has been started
+- The AMQP URL in the code matches the Docker credentials
+- The gateway has sent at least one order event
 
 ## Useful commands
 
 ```bash
-pnpm run start:dev
-pnpm run build
-pnpm run lint
-pnpm run test
+pnpm exec nest start api-gateway --watch
+pnpm exec nest start order-service --watch
+pnpm exec nest start payment-service --watch
+pnpm exec nest start notification-service --watch
+pnpm exec nest build
+pnpm exec nest start api-gateway
 docker-compose up -d
 docker-compose down
 ```
 
 ## Notes
 
-This repository currently contains the API gateway only. If you add consumers such as an order service, they should subscribe to the same RabbitMQ queue or event pattern used by the gateway.
+This repository is focused on the messaging flow rather than persistence or business rules. The service handlers currently log incoming messages and forward events through RabbitMQ.
